@@ -650,32 +650,42 @@ module.exports = class SingularTask extends AbstractTask {
     }
 
     static CreateFromSerialized(taskJson, done) {
-        new SingularTask(
-            taskJson.uuid,
-            taskJson.projectId,
-            taskJson.name,
-            taskJson.options,
-            taskJson.webhook,
-            taskJson.taskType,
-            taskJson.output,
-            taskJson.dateCreated,
-            (err, task) => {
-                if (err) done(err);
-                else {
-                    // Override default values with those
-                    // provided in the taskJson
-                    for (let k in taskJson) {
-                        task[k] = taskJson[k];
-                    }
+        let task;
+        try {
+            task = new SingularTask(
+                taskJson.uuid,
+                taskJson.projectId,
+                taskJson.name,
+                taskJson.options,
+                taskJson.webhook,
+                taskJson.taskType,
+                taskJson.output,
+                taskJson.dateCreated
+            );
+        } catch (e) {
+            // Constructor asserts (e.g. missing options) must not crash startup
+            return done(e);
+        }
 
-                    // Tasks that were running should be put back to QUEUED state
-                    if (task.status.code === statusCodes.RUNNING) {
-                        task.status.code = statusCodes.QUEUED;
-                    }
-                    done(null, task);
+        // The constructor takes no callback: initialize() is what signals
+        // completion. Without it the restore never calls done() and the
+        // server never starts listening.
+        task.initialize((err, task) => {
+            if (err) done(err);
+            else {
+                // Override default values with those
+                // provided in the taskJson
+                for (let k in taskJson) {
+                    task[k] = taskJson[k];
                 }
+
+                // Tasks that were running should be put back to QUEUED state
+                if (task.status.code === statusCodes.RUNNING) {
+                    task.status.code = statusCodes.QUEUED;
+                }
+                done(null, task);
             }
-        );
+        });
     }
 
 }
