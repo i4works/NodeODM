@@ -1,3 +1,5 @@
+const Tenants = require('./Tenants');
+
 module.exports = class AbstractTask {
     // Must have fields (to be compatible with TaskManger)
     // uuid
@@ -5,7 +7,12 @@ module.exports = class AbstractTask {
     // dateStarted
     // processingTime
     constructor() {
+        this.tenantId = null; // owner tenant, see libs/Tenants.js
+    }
 
+    // S3 storage of the tenant that owns this task
+    storage() {
+        return Tenants.storageFor(this.tenantId);
     }
 
     start () {

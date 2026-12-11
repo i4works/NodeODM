@@ -162,6 +162,7 @@ config.testFailTasks = firstDefined(argv.test_fail_tasks, fromEnvBool("TEST_FAIL
 config.testSeconds = parseInt(firstDefined(argv.test_seconds, fromEnvInt("TEST_SECONDS"), fromConfigFile("testSeconds", 0)));
 config.powercycle = firstDefined(argv.powercycle, fromEnvBool("POWERCYCLE"), fromConfigFile("powercycle", false));
 config.token = firstDefined(argv.token, fromEnv("TOKEN"), fromConfigFile("token", ""));
+config.clientsFile = firstDefined(fromEnv("CLIENTS_FILE"), fromConfigFile("clientsFile", "")); // default: data/clients.json (see libs/ClientStore.js)
 config.authorizedIps = firstDefined(fromEnvList("AUTHORIZED_IPS"), fromConfigFile("authorizedIps", []));
 config.maxImages = parseInt(firstDefined(argv.max_images, fromEnvInt("MAX_IMAGES"), fromConfigFile("maxImages", ""))) || null;
 config.webhook = firstDefined(argv.webhook, fromEnv("WEBHOOK"), fromConfigFile("webhook", ""));

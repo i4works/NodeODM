@@ -36,7 +36,7 @@ const multer = require("multer");
 const TaskManager = require("./libs/TaskManager");
 const odmInfo = require("./libs/odmInfo");
 const si = require("systeminformation");
-const S3 = require("./libs/S3");
+const Tenants = require("./libs/Tenants");
 
 const auth = require("./libs/auth/factory").fromConfig(config);
 const authCheck = auth.getMiddleware();
@@ -133,6 +133,7 @@ let server;
 app.post(
     "/task/new/init",
     authCheck,
+    taskNew.requireTenant,
     taskNew.assignUUID,
     formDataParser,
     taskNew.handleInit
@@ -177,6 +178,7 @@ app.post(
 app.post(
     "/task/new/upload/:uuid",
     authCheck,
+    taskNew.requireTenant,
     taskNew.getUUID,
     taskNew.preUpload,
     taskNew.uploadImages,
@@ -222,6 +224,7 @@ app.post(
 app.post(
     "/task/new/upload/link/:uuid",
     authCheck,
+    taskNew.requireTenant,
     taskNew.getUUID,
     formDataParser,
     taskNew.handleImageLinks
@@ -263,6 +266,7 @@ app.post(
 app.post(
     "/task/new/commit/:uuid",
     authCheck,
+    taskNew.requireTenant,
     taskNew.getUUID,
     taskNew.handleCommit,
     taskNew.createTask
@@ -351,7 +355,7 @@ app.post(
  *          schema:
  *            $ref: '#/definitions/Error'
  */
-app.post('/task/new', authCheck, taskNew.assignUUID, taskNew.uploadImages, (req, res, next) => {
+app.post('/task/new', authCheck, taskNew.requireTenant, taskNew.assignUUID, taskNew.uploadImages, (req, res, next) => {
     req.body = req.body || {};
     if ((!req.files || req.files.length === 0) && !req.body.zipurl) req.error = "Need at least 1 file or a zip file url.";
     else if (config.maxImages && req.files && req.files.length > config.maxImages) req.error = `${req.files.length} images uploaded, but this node can only process up to ${config.maxImages}.`;
@@ -362,10 +366,15 @@ app.post('/task/new', authCheck, taskNew.assignUUID, taskNew.uploadImages, (req,
     next();
 }, taskNew.createTask);
 
+// Clients only see their own tasks; the operator TOKEN sees all.
+// Someone else's task is reported exactly like a missing one.
+const canAccessTask = (req, task) =>
+    req.isAdmin || (!!req.tenant && task.tenantId === req.tenant.id);
+
 let getTaskFromUuid = (req, res, next) => {
-    const uuid = req.params.uuid ? req.params.uuid : req.body.uuid || '';
-    let task = taskManager.find(req.params.uuid);
-    if (task) {
+    const uuid = req.params.uuid ? req.params.uuid : (req.body && req.body.uuid) || '';
+    let task = taskManager.find(uuid);
+    if (task && canAccessTask(req, task)) {
         req.task = task;
         next();
     } else res.json({ error: `${uuid} not found` });
@@ -404,7 +413,9 @@ let getTaskFromUuid = (req, res, next) => {
 app.get("/task/list", authCheck, (req, res) => {
     const tasks = [];
     for (let uuid in taskManager.tasks) {
-        tasks.push({ uuid });
+        const task = taskManager.tasks[uuid];
+        if (!canAccessTask(req, task)) continue;
+        tasks.push(req.isAdmin ? { uuid, client: task.tenantId } : { uuid });
     }
     res.json(tasks);
 });
@@ -482,6 +493,7 @@ app.get("/task/list", authCheck, (req, res) => {
  */
 app.post("/task/singular/new",
     authCheck,
+    taskNew.requireTenant,
     taskNew.assignUUID,
     formDataParser,
     taskNew.createSingularTask
@@ -571,6 +583,7 @@ app.post("/task/singular/new",
  */
 app.get("/task/:uuid/info", authCheck, getTaskFromUuid, (req, res) => {
     const info = req.task.getInfo();
+    if (req.isAdmin) info.client = req.task.tenantId;
     if (req.query.with_output !== undefined)
         info.output = req.task.getOutput(req.query.with_output);
     res.json(info);
@@ -742,6 +755,7 @@ app.post(
     jsonBodyParser,
     authCheck,
     uuidCheck,
+    getTaskFromUuid,
     (req, res) => {
         taskManager.cancel(req.body.uuid, successHandler(res));
     }
@@ -777,6 +791,7 @@ app.post(
     jsonBodyParser,
     authCheck,
     uuidCheck,
+    getTaskFromUuid,
     (req, res) => {
         taskManager.remove(req.body.uuid, successHandler(res));
     }
@@ -898,6 +913,7 @@ app.post(
     jsonBodyParser,
     authCheck,
     uuidCheck,
+    getTaskFromUuid,
     (req, res, next) => {
         if (!req.body.gcpMarks) {
             return res.json({ error: 'gcpMarks param is missing' });
@@ -1207,8 +1223,8 @@ if (!config.has7z)
 
 let commands = [
     (cb) => odmInfo.initialize(cb),
+    (cb) => Tenants.initialize(cb),
     (cb) => auth.initialize(cb),
-    (cb) => S3.initialize(cb),
     (cb) => {
         TaskManager.initialize(cb);
         taskManager = TaskManager.singleton();

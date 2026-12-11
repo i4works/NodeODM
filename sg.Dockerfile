@@ -56,6 +56,7 @@ COPY . /var/www
 
 RUN bash install_deps.sh && \
     ln -s /var/www/node.sh /usr/bin/node && \
+    for s in add-client list-clients remove-client rotate-client-token; do ln -s /var/www/scripts/$s.sh /usr/bin/$s.sh; done && \
     ( [ -f /code/SuperBuild/install/bin/untwine ] && ln -s /code/SuperBuild/install/bin/untwine /usr/bin/untwine || ln -s /code/.pixi/envs/*/bin/untwine /usr/bin/untwine ) && \
     ( [ -f /code/SuperBuild/install/bin/entwine ] && ln -s /code/SuperBuild/install/bin/entwine /usr/bin/entwine || true ) && \
     ( [ -f /code/SuperBuild/install/bin/pdal ] && ln -s /code/SuperBuild/install/bin/pdal /usr/bin/pdal || ln -s /code/.pixi/envs/*/bin/pdal /usr/bin/pdal ) && \

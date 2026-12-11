@@ -30,7 +30,6 @@ const odmInfo = require('./odmInfo');
 const processRunner = require('./processRunner');
 const Directories = require('./Directories');
 const kill = require('tree-kill');
-const S3 = require('./S3');
 const request = require('request');
 const utils = require('./utils');
 const archiver = require('archiver');
@@ -343,7 +342,7 @@ module.exports = class Task extends AbstractTask {
 
             fs.writeFileSync(taskOutputFile, this.output.join("\n"));
 
-            S3.uploadSingle(
+            this.storage().uploadSingle(
                 `project/${this.projectId}/process/${this.uuid}/task_output.txt`,
                 taskOutputFile,
                 (uploadError) => {
@@ -599,7 +598,7 @@ module.exports = class Task extends AbstractTask {
                 const reconstructionArray = [];
                 jsonStream.on("data", ({ value }) => reconstructionArray.push(value));
                 jsonStream.on("end", () => {
-                    S3.uploadSingle(
+                    this.storage().uploadSingle(
                         `project/${this.projectId}/process/${this.uuid}/ai/reconstruction.json`,
                         reconstructionArray,
                         (err) => {
@@ -642,20 +641,20 @@ module.exports = class Task extends AbstractTask {
                 tasks.push(archiveFunc("all.zip", allPaths));
 
             // Upload to S3 all paths + all.zip file (if config says so)
-            if (S3.enabled()) {
+            if (this.storage().enabled()) {
                 if (!this.projectId) {
                     // regular s3 upload
                     tasks.push((done) => {
                         let s3Paths;
-                        if (config.s3UploadEverything) {
+                        if (this.storage().uploadEverything) {
                             s3Paths = ["all.zip"].concat(allPaths);
                         } else {
                             s3Paths = ["all.zip"];
                         }
 
-                        S3.uploadPaths(
+                        this.storage().uploadPaths(
                             this.getProjectFolderPath(),
-                            config.s3Bucket,
+                            this.storage().bucket,
                             this.uuid,
                             s3Paths,
                             (err) => {
@@ -669,7 +668,7 @@ module.exports = class Task extends AbstractTask {
                     // sg s3 uplaod
                     if (allPaths.includes('odm_georeferencing') || allPaths.includes('odm_georeferencing/odm_georeferenced_model.laz')) {
                         tasks.push((done) => {
-                            S3.uploadSingle(
+                            this.storage().uploadSingle(
                                 `project/${this.projectId}/process/${this.uuid}/pointcloud/${this.uuid}_pointcloud.laz`,
                                 path.join(this.getProjectFolderPath(), 'odm_georeferencing', 'odm_georeferenced_model.laz'),
                                 (err) => {
@@ -680,9 +679,9 @@ module.exports = class Task extends AbstractTask {
                             )
                         });
                         tasks.push((done) => {
-                            S3.uploadPaths(
+                            this.storage().uploadPaths(
                                 this.getProjectFolderPath(),
-                                config.s3Bucket,
+                                this.storage().bucket,
                                 `project/${this.projectId}/process/${this.uuid}`,
                                 ['entwine_pointcloud'],
                                 (err) => {
@@ -700,7 +699,7 @@ module.exports = class Task extends AbstractTask {
 
                     if (allPaths.includes('odm_orthophoto') || allPaths.includes('odm_orthophoto/odm_orthophoto.tif')) {
                         tasks.push((done) => {
-                            S3.uploadSingle(
+                            this.storage().uploadSingle(
                                 `project/${this.projectId}/process/${this.uuid}/orthophoto/orthophoto-cog.tif`,
                                 path.join(this.getProjectFolderPath(), 'odm_orthophoto', 'odm_orthophoto-cog.tif'),
                                 (err) => {
@@ -719,7 +718,7 @@ module.exports = class Task extends AbstractTask {
 
                     if (allPaths.includes("odm_dem/dsm.tif")) {
                         tasks.push((done) => {
-                            S3.uploadSingle(
+                            this.storage().uploadSingle(
                                 `project/${this.projectId}/process/${this.uuid}/dem/dsm.tif`,
                                 path.join(
                                     this.getProjectFolderPath(),
@@ -745,7 +744,7 @@ module.exports = class Task extends AbstractTask {
 
                     if (allPaths.includes("odm_dem/dtm.tif")) {
                         tasks.push((done) => {
-                            S3.uploadSingle(
+                            this.storage().uploadSingle(
                                 `project/${this.projectId}/process/${this.uuid}/dem/dtm.tif`,
                                 path.join(
                                     this.getProjectFolderPath(),
@@ -819,7 +818,7 @@ module.exports = class Task extends AbstractTask {
                         });
 
                         tasks.push((done) => {
-                            S3.uploadSingle(
+                            this.storage().uploadSingle(
                                 `project/${this.projectId}/process/${this.uuid}/mesh/mesh.zip`,
                                 this.getAssetsArchivePath('mesh.zip'),
                                 (err) => {
@@ -836,7 +835,7 @@ module.exports = class Task extends AbstractTask {
                         });
 
                         tasks.push((done) => {
-                            S3.uploadSingle(
+                            this.storage().uploadSingle(
                                 `project/${this.projectId}/process/${this.uuid}/nexus/nexus.nxz`,
                                 path.join(this.getProjectFolderPath(), 'nexus', 'nexus.nxz'),
                                 (err) => {
@@ -854,7 +853,7 @@ module.exports = class Task extends AbstractTask {
                     }
 
                     tasks.push((done) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/process/${this.uuid}/ai/tracks.csv`,
                             path.join(this.getProjectFolderPath(), 'opensfm', 'tracks.csv'),
                             (err) => {
@@ -865,7 +864,7 @@ module.exports = class Task extends AbstractTask {
                     });
 
                     tasks.push((done) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/process/${this.uuid}/ai/reconstruction.json`,
                             path.join(this.getProjectFolderPath(), 'opensfm', 'reconstruction.json'),
                             (err) => {
@@ -876,7 +875,7 @@ module.exports = class Task extends AbstractTask {
                     });
 
                     tasks.push((done) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/process/${this.uuid}/report/report.pdf`,
                             path.join(this.getProjectFolderPath(), 'odm_report', 'report.pdf'),
                             (err) => {
@@ -887,7 +886,7 @@ module.exports = class Task extends AbstractTask {
                     });
 
                     tasks.push((done) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/process/${this.uuid}/report/stats.json`,
                             path.join(this.getProjectFolderPath(), 'odm_report', 'stats.json'),
                             (err) => {
@@ -898,7 +897,7 @@ module.exports = class Task extends AbstractTask {
                     });
 
                     tasks.push((done) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/process/${this.uuid}/report/shots.geojson`,
                             path.join(this.getProjectFolderPath(), 'odm_report', 'shots.geojson'),
                             (err) => {
@@ -955,7 +954,7 @@ module.exports = class Task extends AbstractTask {
                     const reconstructionArray = [];
                     jsonStream.on("data", ({ value }) => reconstructionArray.push(value));
                     jsonStream.on("end", () => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/process/${this.uuid}/ai/reconstruction.json`,
                             reconstructionArray,
                             (err) => {
@@ -996,7 +995,7 @@ module.exports = class Task extends AbstractTask {
                 const imageName = dlLink.split('/').pop();
                 const p = path.join(this.getImagesFolderPath(), imageName);
                 this.output.push(`downloading ${p} ...`);
-                S3.downloadPath(dlLink, p, (err) => {
+                this.storage().downloadPath(dlLink, p, (err) => {
                     if (err) cb(err);
                     else cb(null)
                 })
@@ -1305,6 +1304,7 @@ module.exports = class Task extends AbstractTask {
     serialize() {
         return {
             uuid: this.uuid,
+            tenantId: this.tenantId,
             projectId: this.projectId,
             name: this.name,
             dateCreated: this.dateCreated,

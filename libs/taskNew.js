@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 const multer = require("multer");
 const fs = require("fs");
 const path = require("path");
+const Tenants = require("./Tenants");
 const TaskManager = require("./TaskManager");
 const uuidv4 = require("uuid/v4");
 const config = require("../config.js");
@@ -33,7 +34,6 @@ const request = require("request");
 const ziputils = require("./ziputils");
 const logger = require("./logger");
 
-const s3 = require("./S3");
 
 const download = function (uri, filename, callback) {
     request.head(uri, function (err, res, body) {
@@ -163,6 +163,13 @@ const checkSingularProcessOptions = (options, taskType, cb) => {
 };
 
 module.exports = {
+    // Creating a task needs a tenant (its S3 is where inputs come from and
+    // results go to). Admin-only tokens can monitor but not create.
+    requireTenant: (req, res, next) => {
+        if (req.tenant) next();
+        else res.json({ error: "This token is not bound to a tenant and cannot create tasks" });
+    },
+
     assignUUID: (req, res, next) => {
         // A user can optionally suggest a UUID instead of letting
         // nodeODM pick one.
@@ -189,14 +196,28 @@ module.exports = {
 
     getUUID: (req, res, next) => {
         req.id = req.params.uuid;
-        if (!req.id) res.json({ error: `Invalid uuid (not set)` });
+        if (!req.id) return res.json({ error: `Invalid uuid (not set)` });
 
         const srcPath = path.join("tmp", req.id);
         const bodyFile = path.join(srcPath, "body.json");
 
-        fs.access(bodyFile, fs.F_OK, (err) => {
-            if (err) res.json({ error: `Invalid uuid (not found)` });
-            else next();
+        fs.readFile(bodyFile, "utf8", (err, data) => {
+            if (err) return res.json({ error: `Invalid uuid (not found)` });
+
+            // Uploads are tied to the tenant that started them (/task/new/init)
+            let owner = null;
+            try {
+                owner = JSON.parse(data).tenantId || null;
+            } catch (e) {
+                // Malformed body.json is reported by handleCommit
+            }
+            const caller = req.tenant ? req.tenant.id : null;
+            // Uploads started before clients existed belong to the TOKEN client
+            const legacyUpload = owner === null && caller === Tenants.DEFAULT_TENANT;
+            if (owner !== caller && !legacyUpload) {
+                return res.json({ error: `Invalid uuid (not found)` });
+            }
+            next();
         });
     },
 
@@ -302,6 +323,9 @@ module.exports = {
 
         const srcPath = path.join("tmp", req.id);
         const bodyFile = path.join(srcPath, "body.json");
+
+        // Stamped server-side: never trust a tenantId sent by the client
+        req.body.tenantId = req.tenant.id;
 
         // Print error message and cleanup
         const die = (error) => {
@@ -602,6 +626,7 @@ module.exports = {
                             req.body.dateCreated,
                             imagesCountEstimate,
                         );
+                        task.tenantId = req.tenant.id;
                         TaskManager.singleton().addNew(task);
                         res.json({ uuid: req.id });
                         cb();
@@ -664,6 +689,7 @@ module.exports = {
                             [],
                             req.body.dateCreated,
                         );
+                        task.tenantId = req.tenant.id;
 
                         TaskManager.singleton().addNew(task);
                         res.json({ uuid: req.id });

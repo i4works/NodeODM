@@ -11,7 +11,6 @@ const request = require("request");
 const config = require("../config");
 const processRunner = require("./processRunner");
 const Directories = require("./Directories");
-const S3 = require("./S3");
 const zipUtils = require('./ziputils');
 const logger = require("./logger");
 
@@ -176,7 +175,7 @@ module.exports = class SingularTask extends AbstractTask {
 
             fs.writeFileSync(taskOutputFile, this.output.join("\n"));
 
-            S3.uploadSingle(
+            this.storage().uploadSingle(
                 taskOutputPath,
                 taskOutputFile,
                 (uploadError) => {
@@ -206,7 +205,7 @@ module.exports = class SingularTask extends AbstractTask {
 
                     tasks.push(cb => {
                         this.output.push('downloading pointcloud...')
-                        S3.downloadPath(
+                        this.storage().downloadPath(
                             `project/${this.projectId}/resource/pointcloud/${inputResourceId}/${fileName}`,
                             path.join(this.getProjectFolderPath(), fileName),
                             (err) => {
@@ -223,9 +222,9 @@ module.exports = class SingularTask extends AbstractTask {
                     tasks.push((cb) => {
                         const entwinePointcloudFolderPaths = fs.readdirSync(path.join(this.getProjectFolderPath(), "entwine_pointcloud"));
 
-                        S3.uploadPaths(
+                        this.storage().uploadPaths(
                             path.join(this.getProjectFolderPath(), "entwine_pointcloud"),
-                            config.s3Bucket,
+                            this.storage().bucket,
                             `project/${this.projectId}/resource/entwine_pointcloud/${outputResourceId}`,
                             entwinePointcloudFolderPaths,
                             (err) => {
@@ -244,7 +243,7 @@ module.exports = class SingularTask extends AbstractTask {
 
                     tasks.push(cb => {
                         this.output.push('downloading orthophoto...')
-                        S3.downloadPath(
+                        this.storage().downloadPath(
                             `project/${this.projectId}/resource/orthophoto/${inputResourceId}/orthophoto-cog.tif`,
                             path.join(this.getProjectFolderPath(), 'orthophoto.tif'),
                             (err) => {
@@ -257,7 +256,7 @@ module.exports = class SingularTask extends AbstractTask {
                     tasks.push(this.runProcess("orthophoto"));
 
                     tasks.push((cb) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/resource/orthophoto/${inputResourceId}/orthophoto-cog.tif`,
                             path.join(this.getProjectFolderPath(), 'orthophoto-cog.tif'),
                             (err) => {
@@ -277,7 +276,7 @@ module.exports = class SingularTask extends AbstractTask {
 
                     tasks.push(cb => {
                         this.output.push('downloading mesh...')
-                        S3.downloadPath(
+                        this.storage().downloadPath(
                             `project/${this.projectId}/resource/mesh/${inputResourceId}/mesh.zip`,
                             path.join(this.getProjectFolderPath(), 'mesh.zip'),
                             (err) => {
@@ -302,7 +301,7 @@ module.exports = class SingularTask extends AbstractTask {
                     tasks.push(this.runProcess("mesh_post"));
 
                     tasks.push((cb) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/resource/nexus/${outputResourceId}/nexus.nxz`,
                             path.join(this.getProjectFolderPath(), 'nexus.nxz'),
                             (err) => {
@@ -323,7 +322,7 @@ module.exports = class SingularTask extends AbstractTask {
 
                     tasks.push(cb => {
                         this.output.push('downloading previous pointcloud...');
-                        S3.downloadPath(
+                        this.storage().downloadPath(
                             prevResourceFilepath,
                             path.join(this.getProjectFolderPath(), prevResourceFilename),
                             (err) => {
@@ -335,7 +334,7 @@ module.exports = class SingularTask extends AbstractTask {
 
                     tasks.push(cb => {
                         this.output.push('downloading next pointcloud...');
-                        S3.downloadPath(
+                        this.storage().downloadPath(
                             nextResourceFilepath,
                             path.join(this.getProjectFolderPath(), nextResourceFilename),
                             (err) => {
@@ -367,7 +366,7 @@ module.exports = class SingularTask extends AbstractTask {
                     tasks.push(this.runProcess("pointcloud_post", { fileName: 'pointcloud.las' }));
 
                     tasks.push((cb) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/resource/pointcloud/${outputResourcePointcloudId}/pointcloud.las`,
                             path.join(this.getProjectFolderPath(), 'pointcloud.las'),
                             (err) => {
@@ -381,9 +380,9 @@ module.exports = class SingularTask extends AbstractTask {
                     tasks.push((cb) => {
                         const entwinePointcloudFolderPaths = fs.readdirSync(path.join(this.getProjectFolderPath(), "entwine_pointcloud"));
 
-                        S3.uploadPaths(
+                        this.storage().uploadPaths(
                             path.join(this.getProjectFolderPath(), "entwine_pointcloud"),
-                            config.s3Bucket,
+                            this.storage().bucket,
                             `project/${this.projectId}/resource/entwine_pointcloud/${outputResourcePotreePointcloudId}`,
                             entwinePointcloudFolderPaths,
                             (err) => {
@@ -403,7 +402,7 @@ module.exports = class SingularTask extends AbstractTask {
 
                     tasks.push(cb => {
                         this.output.push('downloading mesh...')
-                        S3.downloadPath(
+                        this.storage().downloadPath(
                             `project/${this.projectId}/resource/bim/${inputResourceId}/bim.ifc`,
                             path.join(this.getProjectFolderPath(), 'bim.ifc'),
                             (err) => {
@@ -414,7 +413,7 @@ module.exports = class SingularTask extends AbstractTask {
                     });
                     tasks.push(this.runProcess("ifc-convert"))
                     tasks.push((cb) => {
-                        S3.uploadSingle(
+                        this.storage().uploadSingle(
                             `project/${this.projectId}/resource/ifc-mesh/${outputResourceId}/bim.glb`,
                             path.join(this.getProjectFolderPath(), 'bim.glb'),
                             (err) => {
@@ -637,6 +636,7 @@ module.exports = class SingularTask extends AbstractTask {
     serialize() {
         return {
             uuid: this.uuid,
+            tenantId: this.tenantId,
             projectId: this.projectId,
             name: this.name,
             options: this.options,

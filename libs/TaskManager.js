@@ -31,6 +31,17 @@ const schedule = require('node-schedule');
 const Directories = require('./Directories');
 const ProgressReceiver = require('./ProgressReceiver');
 
+const Tenants = require('./Tenants');
+
+// Tasks saved before clients existed belong to the TOKEN ("default") client.
+// Tasks of a removed client keep their owner: only the operator sees them.
+function adoptTenant(task) {
+    if (!task.tenantId) task.tenantId = Tenants.defaultTenantId();
+    else if (!Tenants.get(task.tenantId)) {
+        logger.warn(`Task ${task.uuid} belongs to unknown client "${task.tenantId}" (visible to the operator TOKEN only)`);
+    }
+}
+
 const TASKS_DUMP_FILE = path.join(Directories.data, "tasks.json");
 const CLEANUP_TASKS_IF_OLDER_THAN = 1000 * 60 * config.cleanupTasksAfter; // minutes
 const CLEANUP_STALE_UPLOADS_AFTER = 1000 * 60 * config.cleanupUploadsAfter; // minutes
@@ -176,6 +187,7 @@ class TaskManager {
                         Task.CreateFromSerialized(data, (err, task) => {
                             if (err) done(err);
                             else {
+                                adoptTenant(task);
                                 this.tasks[task.uuid] = task;
                                 done();
                             }
@@ -184,6 +196,7 @@ class TaskManager {
                         SingularTask.CreateFromSerialized(data, (err, task) => {
                             if (err) done(err);
                             else {
+                                adoptTenant(task);
                                 this.tasks[task.uuid] = task;
                                 done();
                             }
