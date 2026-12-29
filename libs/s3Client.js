@@ -32,8 +32,19 @@ function build(s3) {
         s3ForcePathStyle: !!s3.forcePathStyle,
     };
     if (s3.region) cfg.region = s3.region;
+
+    // Slow client networks: the SDK default (120s of socket inactivity) kills
+    // multipart uploads that are merely slow. Allow long idle periods, fail
+    // fast on connect, and let the SDK retry a failed part on its own
+    // instead of our wrapper restarting the whole file from 0%.
+    cfg.httpOptions = {
+        timeout: 15 * 60 * 1000,
+        connectTimeout: 30 * 1000,
+    };
+    cfg.maxRetries = 10;
+
     if (s3.ignoreSSL) {
-        cfg.httpOptions = { agent: new https.Agent({ rejectUnauthorized: false }) };
+        cfg.httpOptions.agent = new https.Agent({ rejectUnauthorized: false });
     }
     // Without keys the SDK falls back to the IAM role / environment credentials
     if (s3.accessKey && s3.secretKey) {

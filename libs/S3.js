@@ -32,8 +32,12 @@ const MIN_PART_SIZE = 5 * 1024 * 1024;
 // Pick multipart part size / concurrency that fit in available memory,
 // as on low-powered machines we might not be able to upload many large chunks at once
 function uploadTuning(memory) {
-    let concurrency = 10; // Upload these many parts per file at the same time
-    let partSize = 100 * 1024 * 1024;
+    // Small parts, few at a time: on slow links many large parallel parts only
+    // starve each other's sockets into timeouts, and a failed part (retried by
+    // the SDK) costs 16MB instead of 100MB. The SDK grows the part size by
+    // itself if a file would need more than 10,000 parts.
+    let concurrency = 4; // Upload these many parts per file at the same time
+    let partSize = 16 * 1024 * 1024;
     let memoryRequirement = partSize * concurrency * PARALLEL_UPLOADS; // Conservative
 
     // Try reducing concurrency first
@@ -279,35 +283,86 @@ class S3Storage {
     // @param key {String} Source key in the bucket
     // @param dest {String} Destination file path
     // @param cb {Function} Callback
-    downloadPath(key, dest, cb) {
-        if (!this.client) return this._notConfigured(cb);
+    // @param opts {Object} (optional) { shouldAbort: () => Boolean }, checked
+    //        before every attempt: once it returns true no more attempts are made
+    // @returns {Object} handle: abort() stops the download (the in-flight
+    //          request too, no more retries) and calls cb with an error;
+    //          isDone() tells whether cb was already called
+    downloadPath(key, dest, cb, opts = {}) {
+        const shouldAbort = opts.shouldAbort || (() => false);
 
         let retries = 0;
         let finished = false;
+        let retryTimer = null;
+        let current = null; // { request, readStream, writeStream } of the attempt in flight
+
+        const handle = {
+            abort: () => {
+                if (finished) return;
+                clearTimeout(retryTimer);
+                stopCurrent();
+                done(abortedError());
+            },
+            isDone: () => finished,
+        };
+
+        if (!this.client) {
+            finished = true;
+            this._notConfigured(cb);
+            return handle;
+        }
+
         const done = (err) => {
             if (finished) return;
             finished = true;
+            current = null;
             cb(err);
         };
 
+        const abortedError = () => {
+            const err = new Error(`Download of ${key} aborted`);
+            err.code = "DownloadAborted";
+            return err;
+        };
+
+        // Stops the attempt in flight without unlinking dest: after a cancel +
+        // restart with the same UUID that path may belong to a new run
+        const stopCurrent = () => {
+            if (!current) return;
+            const { request, readStream, writeStream } = current;
+            current = null;
+            readStream.unpipe(writeStream);
+            writeStream.end();
+            request.abort();
+        };
+
         const dl = () => {
+            retryTimer = null;
+            if (shouldAbort()) return done(abortedError());
+
             const writeStream = fs.createWriteStream(dest);
-            const readStream = this.client.getObject({
+            const request = this.client.getObject({
                 Bucket: this.bucket,
                 Key: key,
-            }).createReadStream();
+            });
+            const readStream = request.createReadStream();
+            const attempt = { request, readStream, writeStream };
+            current = attempt;
 
             let failed = false;
             const onError = (err) => {
                 if (failed || finished) return;
                 failed = true;
+                if (current === attempt) current = null;
                 readStream.unpipe(writeStream);
                 writeStream.end();
-                if (retries >= MAX_DOWNLOAD_RETRIES || (err && err.code === "NoSuchKey")) {
+                if (shouldAbort()) {
+                    done(abortedError());
+                } else if (retries >= MAX_DOWNLOAD_RETRIES || (err && err.code === "NoSuchKey")) {
                     done(new Error(`Cannot download ${key}: ${err.message || err}`));
                 } else {
                     retries++;
-                    setTimeout(dl, Math.min(30, 2 ** retries) * 500);
+                    retryTimer = setTimeout(dl, Math.min(30, 2 ** retries) * 500);
                 }
             };
 
@@ -320,6 +375,7 @@ class S3Storage {
         };
 
         dl();
+        return handle;
     }
 }
 

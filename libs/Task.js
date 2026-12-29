@@ -80,6 +80,7 @@ module.exports = class Task extends AbstractTask {
         this.imageGroupsFiles = [];
         this.output = output || [];
         this.runningProcesses = [];
+        this.activeDownloads = new Set(); // S3 image downloads in flight (handles with abort())
         this.webhook = webhook;
         this.skipPostProcessing = skipPostProcessing;
         this.outputs = utils.parseUnsafePathsList(outputs);
@@ -323,6 +324,13 @@ module.exports = class Task extends AbstractTask {
                 this.runningProcesses = [];
             }
 
+            // Stop S3 image downloads: otherwise their retries can outlive the
+            // task and write into data/<uuid> of a new task with the same UUID
+            if (this.activeDownloads) {
+                this.activeDownloads.forEach(dl => dl.abort());
+                this.activeDownloads.clear();
+            }
+
             this.stopTrackingProcessingTime(true);
             cb(null);
         } else {
@@ -333,14 +341,44 @@ module.exports = class Task extends AbstractTask {
     // Starts processing the task with OpenDroneMap
     // This will spawn a new process.
     start(done) {
+        // Identifies this run. A cancel + restart starts a new run while
+        // callbacks of the old one (e.g. S3 downloads) may still be pending.
+        const runId = this.runId = (this.runId || 0) + 1;
+        const isStaleRun = () => this.runId !== runId;
+
+        // True when this run should stop: it was superseded, the task was
+        // canceled, or its folder was removed (task removed via /task/remove).
+        const isAbandoned = () => isStaleRun() ||
+            this.isCanceled() ||
+            !fs.existsSync(this.getProjectFolderPath());
 
         const finished = (error) => {
+            if (isStaleRun()) {
+                // A newer run owns this task (and its running queue slot)
+                logger.warn(`Ignoring completion of a superseded run of ${this.uuid}`);
+                return;
+            }
+
+            if (this.isCanceled() || !fs.existsSync(this.getProjectFolderPath())) {
+                // Canceled/removed while working: nothing to write or upload
+                logger.info(`Task ${this.uuid} was canceled or removed, skipping task output`);
+                done(error);
+                return;
+            }
+
             const taskOutputFile = path.join(
                 this.getProjectFolderPath(),
                 "task_output.txt"
             );
 
-            fs.writeFileSync(taskOutputFile, this.output.join("\n"));
+            try {
+                fs.writeFileSync(taskOutputFile, this.output.join("\n"));
+            } catch (e) {
+                logger.warn(`Cannot write task output for ${this.uuid}: ${e.message}`);
+                this.stopTrackingProcessingTime();
+                done(error || e);
+                return;
+            }
 
             this.storage().uploadSingle(
                 `project/${this.projectId}/process/${this.uuid}/task_output.txt`,
@@ -992,16 +1030,26 @@ module.exports = class Task extends AbstractTask {
             runnerOptions["project-path"] = fs.realpathSync(Directories.data);
 
             const downloadTasks = this.imageLinks.length && !this.imagesDownloaded ? this.imageLinks.map(dlLink => cb => {
+                // Don't start new downloads once the task was canceled/removed
+                if (isAbandoned()) return cb(new Error("Task was canceled or removed"));
+
                 const imageName = dlLink.split('/').pop();
                 const p = path.join(this.getImagesFolderPath(), imageName);
                 this.output.push(`downloading ${p} ...`);
-                this.storage().downloadPath(dlLink, p, (err) => {
+                let handle;
+                handle = this.storage().downloadPath(dlLink, p, (err) => {
+                    if (handle) this.activeDownloads.delete(handle);
                     if (err) cb(err);
                     else cb(null)
-                })
+                }, { shouldAbort: isAbandoned });
+                if (handle && !handle.isDone()) this.activeDownloads.add(handle);
             }) : [cb => cb(null)];
 
             async.parallelLimit(downloadTasks, 4, (err) => {
+                // Canceled/removed while downloading: keep the CANCELED status
+                // and don't start ODM on a folder that may no longer exist
+                if (isAbandoned()) return finished(err);
+
                 if (err) {
                     this.setStatus(statusCodes.FAILED, {
                         errorMessage: `Could not download using imageLinks : (${err.message})`,
