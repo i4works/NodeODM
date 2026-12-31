@@ -402,8 +402,7 @@ module.exports = class Task extends AbstractTask {
             };
 
             // Runs a Nexus post-processing step whose failure doesn't fail the
-            // task (nxsbuild can exit 0 without output, or fail on huge meshes).
-            // Skipped when its input wasn't produced. A canceled/removed task
+            // task. Skipped when its input wasn't produced. A canceled/removed task
             // still stops here.
             const optionalNexusStep = (type, inputFile) => (done) => {
                 if (inputFile && !hasData(inputFile)) {
@@ -415,6 +414,81 @@ module.exports = class Task extends AbstractTask {
                     if (err) this.output.push(`Warning: ${type} failed (${err.message}), continuing without Nexus`);
                     done();
                 });
+            };
+
+            // Runs a tool, remembered so cancel() can kill it; err unless it exits 0.
+            const runTool = (runner, opts, cb) => {
+                this.runningProcesses.push(runner(opts, (err, code) => {
+                    if (err) return cb(err);
+                    if (code !== 0) return cb(new Error(`Process exited with code ${code}`));
+                    cb();
+                }, (output) => this.output.push(output)));
+            };
+
+            // nxsbuild packs the texture under each node into one image of at
+            // most ~16K and, when it doesn't fit, exits 0 without writing
+            // anything. A survey textured at full photo resolution doesn't fit,
+            // so build from downscaled copies of the atlases (UVs are
+            // normalized; mesh.zip keeps the originals), then retry with
+            // smaller nodes (-f, faces per node; its default is 32768).
+            // Failing all attempts doesn't fail the task.
+            const NEXUS_NODE_FACES = [null, 16384, 8192];
+            const buildNexus = (done) => {
+                // Absolute: nxsbuild runs in the nexus folder (for its temporary files)
+                const nexusDir = path.resolve(nexusPath(''));
+                const texturing = path.resolve(this.getProjectFolderPath(), 'odm_texturing');
+                const objName = 'odm_textured_model_geo.obj';
+                const mtlName = 'odm_textured_model_geo.mtl';
+                const workDir = path.join(nexusDir, 'build');
+                const outputFile = path.join(nexusDir, 'nexus.nxs');
+                const budget = parseFloat(process.env.NEXUS_TEXTURE_BUDGET_MPX);
+                const budgetMpx = budget >= 0 ? budget : 1024;
+                let srcDir = texturing;
+
+                if (!hasData(path.join(texturing, objName))) {
+                    this.output.push(`Skipping Nexus: ${objName} was not produced`);
+                    return done();
+                }
+                const cleanup = (cb) => rmdir(workDir, () => cb());
+                const finish = (err) => cleanup(() => {
+                    if (isAbandoned()) return done(err || new Error('Task canceled'));
+                    if (err) this.output.push(`Warning: ${err.message}, continuing without Nexus`);
+                    done();
+                });
+
+                const attempt = (i) => {
+                    if (isAbandoned()) return finish();
+                    if (i >= NEXUS_NODE_FACES.length) return finish(new Error('nxsbuild produced no output'));
+                    const nodeFaces = NEXUS_NODE_FACES[i];
+                    if (i > 0) this.output.push(`nxsbuild produced no output, retrying with smaller nodes (${nodeFaces} faces)`);
+                    try { fs.unlinkSync(outputFile); } catch (e) { /* not there */ }
+                    runTool(processRunner.runNxsBuild, {
+                        inputOBJFile: path.join(srcDir, objName),
+                        inputMTLFile: path.join(srcDir, mtlName),
+                        outputFile,
+                        nodeFaces,
+                        cwd: nexusDir
+                    }, (err) => {
+                        if (isAbandoned()) return finish();
+                        if (!err && hasData(outputFile)) {
+                            this.updateProgress(93);
+                            return finish();
+                        }
+                        if (err) this.output.push(`nxsbuild failed: ${err.message}`);
+                        attempt(i + 1);
+                    });
+                };
+
+                cleanup(() => runTool(processRunner.runNexusTextures, {
+                    inputOBJFile: path.join(texturing, objName),
+                    outputDir: workDir,
+                    budgetMpx
+                }, (err) => {
+                    if (isAbandoned()) return finish();
+                    if (err) this.output.push(`Could not downscale textures for Nexus (${err.message}), using the originals`);
+                    else if (fs.existsSync(path.join(workDir, objName))) srcDir = workDir;
+                    attempt(0);
+                }));
             };
 
             const createZipArchive = (outputFilename, files) => {
@@ -698,7 +772,7 @@ module.exports = class Task extends AbstractTask {
                     });
                     done();
                 });
-                tasks.push(optionalNexusStep('mesh_initial', null));
+                tasks.push(buildNexus);
                 tasks.push(optionalNexusStep('mesh_post', nexusPath('nexus.nxs')));
             }
 
@@ -1228,14 +1302,6 @@ module.exports = class Task extends AbstractTask {
                     outputPath: path.join(this.getProjectFolderPath(), 'odm_orthophoto', 'odm_orthophoto-cog.tif')
                 };
                 runner = processRunner.runGenerateCog;
-                break;
-            case 'mesh_initial':
-                opts = {
-                    inputOBJFile: path.join(this.getProjectFolderPath(), 'odm_texturing', 'odm_textured_model_geo.obj'),
-                    inputMTLFile: path.join(this.getProjectFolderPath(), 'odm_texturing', 'odm_textured_model_geo.mtl'),
-                    outputFile: path.join(this.getProjectFolderPath(), 'nexus', 'nexus.nxs')
-                };
-                runner = processRunner.runNxsBuild;
                 break;
             case 'mesh_post':
                 opts = {

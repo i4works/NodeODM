@@ -25,6 +25,12 @@ let config = require('../config.js');
 let logger = require('./logger');
 let utils = require('./utils');
 
+// ODM's Python environment (has rasterio), as odmRunner finds it
+const odmPython = [
+    "/code/.pixi/envs/gpu-prod/bin/python",
+    "/code/.pixi/envs/prod/bin/python"
+].find(p => fs.existsSync(p)) || "python3";
+
 
 function makeRunner(command, args, requiredOptions = [], outputTestFile = null, skipOnTest = true) {
     return function(options, done, outputReceived) {
@@ -151,7 +157,7 @@ module.exports = {
         false),
 
     runNxsBuild: makeRunner("nxsbuild", function(options) {
-        return [
+        const args = [
             options.inputOBJFile,
             "-m",
             options.inputMTLFile,
@@ -159,7 +165,21 @@ module.exports = {
             options.outputFile,
             "-c",
         ];
+        // Faces per node (nxsbuild's default is 32768)
+        if (options.nodeFaces) args.push("-f", String(options.nodeFaces));
+        return args;
     }, ["inputOBJFile", "inputMTLFile", "outputFile"],
+        null,
+        false),
+
+    runNexusTextures: makeRunner(odmPython, function(options) {
+        return [
+            path.join(__dirname, "..", "scripts", "nexus-textures.py"),
+            options.inputOBJFile,
+            options.outputDir,
+            String(options.budgetMpx)
+        ];
+    }, ["inputOBJFile", "outputDir", "budgetMpx"],
         null,
         false),
 
