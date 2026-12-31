@@ -451,6 +451,10 @@ module.exports = class Task extends AbstractTask {
                 }
                 const cleanup = (cb) => rmdir(workDir, () => cb());
                 const finish = (err) => cleanup(() => {
+                    // A failed nxsbuild can leave a partial nexus.nxs: never compress/upload it
+                    if (err || isAbandoned()) {
+                        try { fs.unlinkSync(outputFile); } catch (e) { /* not there */ }
+                    }
                     if (isAbandoned()) return done(err || new Error('Task canceled'));
                     if (err) this.output.push(`Warning: ${err.message}, continuing without Nexus`);
                     done();
@@ -924,38 +928,52 @@ module.exports = class Task extends AbstractTask {
                         }).map(e => path.join(this.getProjectFolderPath(), 'odm_texturing', e));
 
 
+                        // mesh.zip holds the mesh as mesh.*: stage renamed copies
+                        // (hard links; the OBJ and MTL are rewritten to point at
+                        // mesh.*) instead of renaming odm_texturing, which a
+                        // rerun of the post-processing (Nexus, mesh.zip) needs.
                         tasks.push(done => {
-                            const mtlPath = path.join(this.getProjectFolderPath(), 'odm_texturing', 'odm_textured_model_geo.mtl');
-                            const mtlFile = fs.readFileSync(mtlPath, { encoding: 'utf-8' });
+                            const stageDir = path.resolve(this.getProjectFolderPath(), 'mesh_zip');
+                            const meshName = (f) => path.basename(f).replace('odm_textured_model_geo', 'mesh');
+                            const staged = [];
+                            const finish = (err) => rmdir(stageDir, () => done(err));
 
-                            fs.writeFileSync(mtlPath, mtlFile.replace(/odm_textured_model_geo/g, 'mesh',));
+                            const rewriteObj = (src, dst, cb) => {
+                                const rs = fs.createReadStream(src);
+                                const ws = fs.createWriteStream(dst);
+                                let failed = false;
+                                const fail = (err) => { if (!failed) { failed = true; rs.destroy(); ws.destroy(); cb(err); } };
+                                rs.on('error', fail);
+                                ws.on('error', fail);
+                                const rl = readline.createInterface({ input: rs, crlfDelay: Infinity });
+                                rl.on('error', fail); // newer Node re-emits input errors here
+                                rl.on('line', l => ws.write(l.substr(0, 6) === 'mtllib' ? 'mtllib mesh.mtl\n' : l + '\n'));
+                                rl.on('close', () => { if (!failed) ws.end(() => cb()); });
+                            };
 
-                            const modifiedMeshPaths = meshPaths.map(f => {
-                                const newPath = f.replace('odm_textured_model_geo', 'mesh');
-                                fs.renameSync(f, newPath);
-
-                                return path.resolve(process.cwd(), newPath);
-                            });
-
-                            const objPath = path.join(this.getProjectFolderPath(), 'odm_texturing', 'mesh.obj');
-                            const rs = fs.createReadStream(objPath);
-                            const ws = fs.createWriteStream(objPath + '.tmp');
-
-                            const rl = readline.createInterface(rs, stream);
-
-                            rl.on('line', l => {
-                                if (l.substr(0, 6) === 'mtllib') {
-                                    return ws.write('mtllib mesh.mtl\n');
+                            rmdir(stageDir, () => {
+                                try {
+                                    fs.mkdirSync(stageDir, { recursive: true });
+                                } catch (e) {
+                                    return finish(e);
                                 }
-
-                                ws.write(l + '\n');
-                            });
-
-                            rl.on('close', () => {
-                                ws.end(() => {
-                                    fs.unlinkSync(objPath);
-                                    fs.renameSync(objPath + '.tmp', objPath);
-                                    archiveFunc("mesh.zip", modifiedMeshPaths)(done);
+                                async.eachSeries(meshPaths, (f, cb) => {
+                                    const dst = path.join(stageDir, meshName(f));
+                                    staged.push(dst);
+                                    try {
+                                        if (f.endsWith('.obj')) return rewriteObj(f, dst, cb);
+                                        if (f.endsWith('.mtl')) {
+                                            fs.writeFileSync(dst, fs.readFileSync(f, 'utf-8').replace(/odm_textured_model_geo/g, 'mesh'));
+                                        } else {
+                                            try { fs.linkSync(f, dst); } catch (e) { fs.copyFileSync(f, dst); }
+                                        }
+                                        cb();
+                                    } catch (e) {
+                                        cb(e);
+                                    }
+                                }, (err) => {
+                                    if (err) return finish(err);
+                                    archiveFunc("mesh.zip", staged)(finish);
                                 });
                             });
                         });
