@@ -396,6 +396,27 @@ module.exports = class Task extends AbstractTask {
         };
 
         const postProcess = () => {
+            const nexusPath = (name) => path.join(this.getProjectFolderPath(), 'nexus', name);
+            const hasData = (p) => {
+                try { return fs.statSync(p).size > 0; } catch (e) { return false; }
+            };
+
+            // Runs a Nexus post-processing step whose failure doesn't fail the
+            // task (nxsbuild can exit 0 without output, or fail on huge meshes).
+            // Skipped when its input wasn't produced. A canceled/removed task
+            // still stops here.
+            const optionalNexusStep = (type, inputFile) => (done) => {
+                if (inputFile && !hasData(inputFile)) {
+                    this.output.push(`Skipping ${type}: ${path.basename(inputFile)} was not produced`);
+                    return done();
+                }
+                this.runPostProcess(type)((err) => {
+                    if (err && isAbandoned()) return done(err);
+                    if (err) this.output.push(`Warning: ${type} failed (${err.message}), continuing without Nexus`);
+                    done();
+                });
+            };
+
             const createZipArchive = (outputFilename, files) => {
                 return (done) => {
                     this.output.push(`Compressing ${outputFilename}\n`);
@@ -667,8 +688,18 @@ module.exports = class Task extends AbstractTask {
                 if (!fs.existsSync(path.join(this.getProjectFolderPath(), 'nexus'))) {
                     fs.mkdirSync(path.join(this.getProjectFolderPath(), 'nexus'));
                 }
-                tasks.push(this.runPostProcess('mesh_initial'));
-                tasks.push(this.runPostProcess('mesh_post'));
+
+                // Nexus is optional: the mesh is also delivered as mesh.zip
+                // (with mesh.glb), so a failed nxsbuild/nxscompress must not
+                // fail the task. Start clean so a rerun can't upload stale files.
+                tasks.push(done => {
+                    [nexusPath('nexus.nxs'), nexusPath('nexus.nxz')].forEach(f => {
+                        try { fs.unlinkSync(f); } catch (e) { /* not there */ }
+                    });
+                    done();
+                });
+                tasks.push(optionalNexusStep('mesh_initial', null));
+                tasks.push(optionalNexusStep('mesh_post', nexusPath('nexus.nxs')));
             }
 
 
@@ -872,12 +903,20 @@ module.exports = class Task extends AbstractTask {
                             done(null);
                         });
 
+                        let nexusUploaded = false;
                         tasks.push((done) => {
+                            if (!hasData(nexusPath('nexus.nxz'))) {
+                                this.output.push('nexus.nxz was not produced, skipping the Nexus upload (mesh.zip has the mesh)');
+                                return done();
+                            }
                             this.storage().uploadSingle(
                                 `project/${this.projectId}/process/${this.uuid}/nexus/nexus.nxz`,
-                                path.join(this.getProjectFolderPath(), 'nexus', 'nexus.nxz'),
+                                nexusPath('nexus.nxz'),
                                 (err) => {
-                                    if (!err) this.output.push('Uploaded nexus.nxz, continuing');
+                                    if (!err) {
+                                        nexusUploaded = true;
+                                        this.output.push('Uploaded nexus.nxz, continuing');
+                                    }
                                     done(err);
                                 },
                                 (output) => this.output.push(output)
@@ -885,7 +924,7 @@ module.exports = class Task extends AbstractTask {
                         });
 
                         tasks.push(done => {
-                            this.callWebhooks('nexus');
+                            if (nexusUploaded) this.callWebhooks('nexus');
                             done(null);
                         });
                     }
@@ -948,6 +987,9 @@ module.exports = class Task extends AbstractTask {
             }
 
             async.series(tasks, (err) => {
+                // Canceled/removed during post-processing: keep CANCELED
+                if (isAbandoned()) return finished(err);
+
                 if (!err) {
                     this.setStatus(statusCodes.COMPLETED);
                     finished();
